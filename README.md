@@ -10,9 +10,9 @@ pengguna  ──POST /kirim──▶  demo ini  ──POST /open-im/*──▶  
                            (aturan pesan)                     │
 pengguna  ◀───────────────  jawaban backend apa adanya  ◀─────┘
 
-...beberapa detik kemudian, khusus transaksi dan tiket:
+hasil transaksi dan OTP datang belakangan, lewat arah balik:
 
-demo ini  ◀──POST /masuk──  addon  ◀──hasil akhir──  backend
+demo ini  ◀──POST /masuk──  addon  ◀──  backend
 ```
 
 ## Jalankan
@@ -213,7 +213,7 @@ src/
     masuk.js                POST /masuk  (callback dari addon)
     home.js                 GET  /
   services/
-    openim.js               tanda tangan, enkripsi PIN, panggil addon
+    openim.js               tanda tangan, kunci PIN, buka OTP, panggil addon
   helpers/
     perintah.js             aturan pesan, file yang dimaksudkan untuk kamu ubah
     generate-reqid.js       reqid deterministik
@@ -272,6 +272,51 @@ Tiga catatan:
 Aplikasi ini tidak menyimpan apa pun. Waktu hasil akhir datang lewat callback, `?d=` memberi tahu
 harus dibalas ke siapa dan `reqid` di body memberi tahu transaksi yang mana.
 
+## OTP
+
+Selain hasil transaksi, `/masuk` juga menerima OTP milik member. Bedanya di field `tipe`:
+
+```json
+{"tipe":"otp","jenis":"login","waktu":"1786352028","otp":"so90duHWIBhlNxa0l78S7QQz5Tmr…"}
+```
+
+Kodenya terkunci dengan kotak yang sama seperti PIN, cuma arahnya kebalikan: PIN kamu kunci sebelum
+dikirim, OTP kamu buka waktu diterima.
+
+```
+aad = akun | jenis | waktu | devices
+```
+
+Bandingkan dengan `aad` PIN, `akun | reqid | waktu | devices`. Bentuknya sama, elemen keduanya saja
+yang beda, jadi satu pasang fungsi cukup untuk dua-duanya. Lihat `kunciIsi` dan `bukaIsi` di
+`src/services/openim.js`.
+
+**`waktu` diambil dari body, bukan dari header `mu-time`.** Addon menstempel `mu-time` baru tiap
+percobaan ulang, sementara kodenya dikunci sekali. Pakai header, percobaan kedua tidak akan terbuka.
+
+`jenis` ikut ke dalam `aad`, jadi mengubahnya bikin blob gagal dibuka. Nilainya `login`, `register`,
+atau `notif` kalau jenisnya tidak disebut di notifnya. Bacalah dari body, jangan ditebak.
+
+Gagal dibuka berarti tokennya beda atau isinya berubah di jalan. Yang gagal jangan dipakai:
+
+```js
+try {
+  kode = bukaIsi(hasil.otp, { kedua: hasil.jenis, waktu: hasil.waktu, devices });
+} catch {
+  return res.json({ status: 'false', message: 'otp tidak bisa dibuka' });
+}
+```
+
+Demo ini berhenti di mencatat. Di aplikasi sungguhan, di sinilah kodenya dikirim ke member lewat chat.
+
+```
+[15:53:48] CB    a=wachat1 d=08123456789  tanda tangan cocok
+[15:53:48] OTP   jenis=notif kode=123456 → kirim ke 08123456789
+```
+
+Callback OTP wajib bertanda tangan. Yang tidak bertanda tangan ditolak addon dan tidak pernah sampai
+ke sini.
+
 ## Keamanan
 
 Token akun wajib. Akun yang tokennya kosong dijawab 409 di semua endpoint.
@@ -307,6 +352,8 @@ aad = akun | reqid | waktu | devices
 
 `aad` mengikat PIN ke satu permintaan, jadi tidak bisa disalin ke permintaan lain. **PIN dienkripsi
 dulu, baru ditandatangani**, jadi yang masuk daftar field itu ciphertext-nya.
+
+Kotak yang sama dipakai arah balik untuk membuka OTP, lihat [OTP](#otp).
 
 **Callback.** Arah balik pakai bahan berbeda, dan yang di-hash body mentahnya:
 
@@ -354,6 +401,7 @@ Mau formatnya `beli t5 ke 08999999921 pin 123456`? Ubah fungsi itu saja, addon t
 | `401 'secure' tidak cocok` | field kosong dilompati, atau nilai baku tidak dipakai |
 | `401 'mu-time' meleset` | nilai `mu-time` terlalu jauh dari jam addon. Cek satuannya **detik**, bukan milidetik, lalu cek jam server aplikasi |
 | `401 PIN gagal dibuka` | `aad` disusun dari nilai yang beda dengan body |
+| `otp tidak bisa dibuka` | `waktu` diambil dari header `mu-time`, bukan dari `waktu` di body; atau `jenis` tidak ikut ke `aad` |
 | `403` | IP belum terdaftar di Setting → Whitelist atau di **IP App** akun |
 | `404` padahal akun ada | `OPENIM_AKUN` salah ketik |
 | `409 belum punya token` | akun itu tokennya kosong, tekan Generate |

@@ -33,14 +33,34 @@ export function tandaTangan(...bagian) {
   return crypto.createHmac('sha256', cfg.token).update(bagian.join('|')).digest('hex');
 }
 
-// base64( nonce(12) + ciphertext + tag ); aad mengikatnya ke satu request.
-function enkripsiPin(pin, { reqid, waktu, devices }) {
-  const kunci = crypto.createHash('sha256').update(cfg.token).digest();
+// Satu kotak dua arah: PIN dikunci sebelum dikirim, OTP dibuka waktu diterima.
+// base64( nonce(12) + ciphertext + tag ).
+const kunciKotak = () => crypto.createHash('sha256').update(cfg.token).digest();
+
+// Elemen kedua: `reqid` untuk PIN, `jenis` untuk OTP.
+const aad = (kedua, waktu, devices) =>
+  Buffer.from([cfg.akun, kedua ?? '', waktu, devices].join('|'));
+
+function kunciIsi(teks, { kedua, waktu, devices }) {
   const nonce = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', kunci, nonce);
-  c.setAAD(Buffer.from([cfg.akun, reqid ?? '', waktu, devices].join('|')));
-  const isi = Buffer.concat([c.update(pin, 'utf8'), c.final()]);
+  const c = crypto.createCipheriv('aes-256-gcm', kunciKotak(), nonce);
+  c.setAAD(aad(kedua, waktu, devices));
+  const isi = Buffer.concat([c.update(teks, 'utf8'), c.final()]);
   return Buffer.concat([nonce, isi, c.getAuthTag()]).toString('base64');
+}
+
+// Melempar kalau aad meleset atau isinya diubah. Jangan ditelan diam-diam.
+export function bukaIsi(b64, { kedua, waktu, devices }) {
+  const buf = Buffer.from(b64 ?? '', 'base64');
+  if (buf.length <= 12 + 16) throw new Error('isi terenkripsi terlalu pendek');
+
+  const d = crypto.createDecipheriv('aes-256-gcm', kunciKotak(), buf.subarray(0, 12));
+  d.setAAD(aad(kedua, waktu, devices));
+  d.setAuthTag(buf.subarray(buf.length - 16));
+  return Buffer.concat([
+    d.update(buf.subarray(12, buf.length - 16)),
+    d.final(),
+  ]).toString('utf8');
 }
 
 export async function panggil(path, payload) {
@@ -53,7 +73,9 @@ export async function panggil(path, payload) {
   if (pakaiToken()) {
     const waktu = String(Math.floor(Date.now() / 1000));
     // Ciphertext-nya yang ditandatangani, bukan PIN asli.
-    if (isi.pin !== undefined) isi.pin = enkripsiPin(isi.pin, { ...isi, waktu });
+    if (isi.pin !== undefined) {
+      isi.pin = kunciIsi(isi.pin, { kedua: isi.reqid, waktu, devices: isi.devices });
+    }
     headers['mu-time'] = waktu;
     headers['secure'] = tandaTangan(waktu, cfg.akun, path, ...susun(isi));
   }
